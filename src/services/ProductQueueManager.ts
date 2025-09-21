@@ -15,11 +15,14 @@ export class ProductQueueManager {
   private productQueue: QueuedProduct[] = [];
   private isLoading = false;
   private sessionId: string | null = null;
-  private readonly QUEUE_SIZE = 10;
-  private readonly PREFETCH_THRESHOLD = 3;
-  private readonly MAX_CONCURRENT_LOADS = 3;
-  private currentLoadingPromises: Promise<void>[] = [];
-  private requestDeduplication = new Set<string>();
+  private readonly QUEUE_SIZE = 10; // Target queue size
+  private readonly PREFETCH_THRESHOLD = 5; // Refill when 5 remaining
+  private readonly REQUEST_DELAY_MS = 600; // Reduced delay between requests for faster loading
+  private readonly INITIAL_LOAD_COUNT = 8; // Load 8 initially for smooth swiping
+  private activeRequestPromise: Promise<void> | null = null;
+  private isRateLimited = false;
+  private rateLimitRetryAfter = 0;
+  private lastRequestTime = 0;
 
   private constructor() {}
 
@@ -36,12 +39,26 @@ export class ProductQueueManager {
   async initialize(sessionId: string): Promise<void> {
     this.sessionId = sessionId;
     this.productQueue = [];
-    this.requestDeduplication.clear();
 
     log('ProductQueueManager: Initializing with session:', sessionId);
 
-    // Load initial batch of products
-    await this.loadInitialBatch();
+    // Load initial products for smooth swiping (8 products)
+    await this.loadProducts(this.INITIAL_LOAD_COUNT);
+
+    // Ensure we have at least 5 products loaded before considering initialization complete
+    if (this.productQueue.length < 5) {
+      log(`ProductQueueManager: Only ${this.productQueue.length} products loaded, loading more...`);
+      await this.loadProducts(5 - this.productQueue.length);
+    }
+
+    // Load remaining products immediately to fill the queue
+    const remaining = this.QUEUE_SIZE - this.productQueue.length;
+    if (remaining > 0) {
+      // Use setTimeout with short delay to avoid overwhelming the API
+      setTimeout(() => {
+        this.loadProducts(remaining);
+      }, 200);
+    }
   }
 
   /**
@@ -51,7 +68,7 @@ export class ProductQueueManager {
   async getNextProduct(): Promise<FashionProduct | null> {
     if (this.productQueue.length === 0) {
       log('ProductQueueManager: Queue empty, loading emergency product');
-      await this.loadEmergencyProduct();
+      await this.loadProducts(1);
     }
 
     const product = this.productQueue.shift();
@@ -63,10 +80,16 @@ export class ProductQueueManager {
     // Remove from image cache when consumed
     this.removeFromImageCache(product);
 
-    // Check if we need to prefetch more products
+    // Check if we need to refill queue (when down to 5 remaining)
     if (this.productQueue.length <= this.PREFETCH_THRESHOLD) {
-      log(`ProductQueueManager: Queue low (${this.productQueue.length}), triggering prefetch`);
-      this.prefetchProducts(); // Don't await - run in background
+      log(`ProductQueueManager: Queue low (${this.productQueue.length}), triggering refill to ${this.QUEUE_SIZE}`);
+      // Load enough to fill back to target size, but don't await
+      setTimeout(() => {
+        const needed = this.QUEUE_SIZE - this.productQueue.length;
+        if (needed > 0) {
+          this.loadProducts(needed);
+        }
+      }, 50); // Reduced delay for faster refill
     }
 
     log(`ProductQueueManager: Serving product ${product.id}, queue size: ${this.productQueue.length}`);
@@ -76,13 +99,22 @@ export class ProductQueueManager {
   /**
    * Get queue status for debugging
    */
-  getQueueStatus(): { queueSize: number; preloadedCount: number; isLoading: boolean } {
+  getQueueStatus(): { queueSize: number; preloadedCount: number; isLoading: boolean; isRateLimited: boolean; rateLimitRetryAfter: number } {
     const preloadedCount = this.productQueue.filter(p => p.preloaded).length;
     return {
       queueSize: this.productQueue.length,
       preloadedCount,
-      isLoading: this.isLoading
+      isLoading: this.isLoading,
+      isRateLimited: this.isRateLimited,
+      rateLimitRetryAfter: this.rateLimitRetryAfter
     };
+  }
+
+  /**
+   * Check if queue has sufficient products for smooth swiping
+   */
+  hasMinimumProducts(): boolean {
+    return this.productQueue.length >= this.PREFETCH_THRESHOLD;
   }
 
   /**
@@ -92,92 +124,85 @@ export class ProductQueueManager {
     log('ProductQueueManager: Clearing queue');
     this.productQueue.forEach(product => this.removeFromImageCache(product));
     this.productQueue = [];
-    this.requestDeduplication.clear();
     this.isLoading = false;
+    this.isRateLimited = false;
+    this.rateLimitRetryAfter = 0;
+    this.activeRequestPromise = null;
   }
 
   /**
-   * Load initial batch of products
+   * Load specified number of products sequentially to prevent flooding
    */
-  private async loadInitialBatch(): Promise<void> {
-    if (!this.sessionId || this.isLoading) return;
+  private async loadProducts(count: number): Promise<void> {
+    if (!this.sessionId || count <= 0) return;
 
-    this.isLoading = true;
-
-    try {
-      log('ProductQueueManager: Loading initial batch');
-
-      // Load products concurrently but limit concurrent requests
-      const loadPromises: Promise<void>[] = [];
-
-      for (let i = 0; i < this.QUEUE_SIZE && i < this.MAX_CONCURRENT_LOADS; i++) {
-        loadPromises.push(this.loadSingleProduct());
-      }
-
-      await Promise.all(loadPromises);
-
-      // Load remaining products in background
-      if (this.productQueue.length < this.QUEUE_SIZE) {
-        this.loadRemainingProducts();
-      }
-
-    } catch (error) {
-      logError('ProductQueueManager: Failed to load initial batch:', error);
-    } finally {
-      this.isLoading = false;
-    }
-  }
-
-  /**
-   * Load remaining products in background
-   */
-  private async loadRemainingProducts(): Promise<void> {
-    const remaining = this.QUEUE_SIZE - this.productQueue.length;
-    if (remaining <= 0) return;
-
-    const loadPromises: Promise<void>[] = [];
-
-    for (let i = 0; i < remaining && i < this.MAX_CONCURRENT_LOADS; i++) {
-      loadPromises.push(this.loadSingleProduct());
-    }
-
-    try {
-      await Promise.all(loadPromises);
-      log(`ProductQueueManager: Loaded ${loadPromises.length} additional products`);
-    } catch (error) {
-      logError('ProductQueueManager: Failed to load remaining products:', error);
-    }
-  }
-
-  /**
-   * Prefetch products when queue is low
-   */
-  private async prefetchProducts(): Promise<void> {
-    if (this.isLoading) {
-      log('ProductQueueManager: Already loading, skipping prefetch');
+    // Prevent multiple concurrent loading operations
+    if (this.activeRequestPromise) {
+      log('ProductQueueManager: Already loading, waiting for completion...');
+      await this.activeRequestPromise;
       return;
     }
 
+    // Check rate limiting
+    if (this.isRateLimited) {
+      const timeUntilRetry = this.rateLimitRetryAfter - Date.now();
+      if (timeUntilRetry > 0) {
+        log(`ProductQueueManager: Rate limited, skipping load (retry in ${Math.ceil(timeUntilRetry / 1000)}s)`);
+        return;
+      } else {
+        this.isRateLimited = false;
+        log('ProductQueueManager: Rate limit expired, resuming');
+      }
+    }
+
     this.isLoading = true;
 
+    const loadPromise = this.performSequentialLoad(count);
+    this.activeRequestPromise = loadPromise;
+
     try {
-      const needed = this.QUEUE_SIZE - this.productQueue.length;
-      const loadPromises: Promise<void>[] = [];
-
-      for (let i = 0; i < needed && i < this.MAX_CONCURRENT_LOADS; i++) {
-        loadPromises.push(this.loadSingleProduct());
-      }
-
-      if (loadPromises.length > 0) {
-        await Promise.all(loadPromises);
-        log(`ProductQueueManager: Prefetched ${loadPromises.length} products`);
-      }
-
-    } catch (error) {
-      logError('ProductQueueManager: Prefetch failed:', error);
+      await loadPromise;
     } finally {
       this.isLoading = false;
+      this.activeRequestPromise = null;
     }
+  }
+
+  /**
+   * Perform sequential loading of products
+   */
+  private async performSequentialLoad(count: number): Promise<void> {
+    log(`ProductQueueManager: Loading ${count} products sequentially`);
+
+    let loaded = 0;
+
+    for (let i = 0; i < count; i++) {
+      if (this.isRateLimited) {
+        log(`ProductQueueManager: Rate limited, stopping after ${loaded} products`);
+        break;
+      }
+
+      try {
+        await this.loadSingleProduct();
+        loaded++;
+
+        // Add delay between requests except for the last one
+        if (i < count - 1) {
+          await this.delay(this.REQUEST_DELAY_MS);
+        }
+      } catch (error) {
+        logError(`ProductQueueManager: Failed to load product ${i + 1}:`, error);
+      }
+    }
+
+    log(`ProductQueueManager: Loaded ${loaded}/${count} products, queue size: ${this.productQueue.length}`);
+  }
+
+  /**
+   * Utility method to add delays between requests
+   */
+  private delay(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
   }
 
   /**
@@ -188,17 +213,15 @@ export class ProductQueueManager {
       throw new Error('No session ID available');
     }
 
-    // Deduplication key for this request
-    const dedupeKey = `${this.sessionId}-${Date.now()}-${Math.random()}`;
-
-    if (this.requestDeduplication.has(dedupeKey)) {
-      log('ProductQueueManager: Skipping duplicate request');
-      return;
-    }
-
-    this.requestDeduplication.add(dedupeKey);
-
     try {
+      // Enforce delay between requests for rate limiting
+      const timeSinceLastRequest = Date.now() - this.lastRequestTime;
+      if (timeSinceLastRequest < this.REQUEST_DELAY_MS) {
+        await this.delay(this.REQUEST_DELAY_MS - timeSinceLastRequest);
+      }
+
+      this.lastRequestTime = Date.now();
+
       const response = await fashionAPI.getRecommendation(this.sessionId);
       const recommendation = (response as any).recommendation || response;
       const productData = recommendation.product;
@@ -235,26 +258,21 @@ export class ProductQueueManager {
 
         // Start image preloading in background
         this.preloadImage(product);
+      } else {
+        log(`ProductQueueManager: Skipping duplicate product ${product.id}`);
       }
 
-    } catch (error) {
+    } catch (error: any) {
+      // Handle rate limiting specifically
+      if (error.message && error.message.includes('Too many recommendation requests')) {
+        this.isRateLimited = true;
+        // Set retry after 60 seconds as indicated by the error
+        this.rateLimitRetryAfter = Date.now() + 60000;
+        log('ProductQueueManager: Rate limit detected, will retry in 60 seconds');
+      }
+
       logError('ProductQueueManager: Failed to load single product:', error);
-    } finally {
-      this.requestDeduplication.delete(dedupeKey);
-    }
-  }
-
-  /**
-   * Load emergency product when queue is empty
-   */
-  private async loadEmergencyProduct(): Promise<void> {
-    if (!this.sessionId) return;
-
-    try {
-      log('ProductQueueManager: Loading emergency product');
-      await this.loadSingleProduct();
-    } catch (error) {
-      logError('ProductQueueManager: Emergency product load failed:', error);
+      throw error; // Re-throw to stop the loading sequence
     }
   }
 

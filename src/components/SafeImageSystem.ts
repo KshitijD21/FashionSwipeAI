@@ -24,18 +24,6 @@ export * from '../utils/imageUtils';
 export * from '../utils/placeholderAssets';
 export { default as SafeImage } from './ui/SafeImage';
 
-// Re-export commonly used functions for convenience
 export {
-    extractCleanImageUrl,
-    getFallbackStrategy, validateImageUrl
-} from '../utils/imageUtils';
-
-export {
-    imageErrorLogger, logImageFallbackUsed, logImageLoadFailed,
-    logImagePrefetchFailed,
-    logImageSanitized, logImageValidationFailed
-} from '../services/ImageErrorLogger';
-
-export {
-    CATEGORY_PLACEHOLDERS, FALLBACK_IMAGES, createTextPlaceholder, getBrandPlaceholder, getCategoryPlaceholder
+    CATEGORY_PLACEHOLDERS, createTextPlaceholder, FALLBACK_IMAGES, getBrandPlaceholder, getCategoryPlaceholder
 } from '../utils/placeholderAssets';
