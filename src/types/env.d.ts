@@ -1,0 +1,25 @@
+declare module '@env' {
+  export const API_BASE_URL: string;
+  export const API_TIMEOUT: string;
+  export const API_RETRY_COUNT: string;
+  export const API_RETRY_DELAY: string;
+  export const APP_ENV: string;
+  export const DEBUG_MODE: string;
+  export const ENABLE_ANALYTICS: string;
+  export const CONFIDENCE_THRESHOLD: string;
+  export const PRELOAD_CARDS_COUNT: string;
+  export const SWIPE_THRESHOLD: string;
+  export const ENABLE_HAPTIC_FEEDBACK: string;
+  export const ENABLE_PARTICLE_EFFECTS: string;
+  export const ENABLE_GLASSMORPHISM: string;
+  export const ENABLE_REAL_TIME_LEARNING: string;
+  export const DEV_SERVER_PORT: string;
+  export const EXPO_DEVTOOLS: string;
+  export const FAST_REFRESH: string;
+  export const ANIMATION_DURATION: string;
+  export const SPRING_TENSION: string;
+  export const SPRING_FRICTION: string;
+  export const LINUCB_ALPHA: string;
+  export const FEATURE_DIMENSION: string;
+  export const EXPLORATION_RATE: string;
+}

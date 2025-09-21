@@ -32,6 +32,10 @@ yarn-error.*
 
 # local env files
 .env*.local
+.env
+.env.development
+.env.staging
+.env.production
 
 # typescript
 *.tsbuildinfo
@@ -39,3 +43,69 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Additional environment and config files
+config/secrets.js
+secrets.json
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+
+# Runtime data
+pids
+*.pid
+*.seed
+*.pid.lock
+
+# Coverage directory
+coverage/
+*.lcov
+
+# Cache directories
+.cache/
+.tmp/
+.parcel-cache
+
+# Optional npm cache directory
+.npm
+
+# Optional eslint cache
+.eslintcache
+
+# Bundle artifacts
+*.jsbundle
+
+# ML Model data (if storing locally)
+models/
+training_data/
+*.model
+*.pkl
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# VSCode
+.vscode/
+
+# Temporary files
+*.tmp
+*.temp
+
+# OS generated files
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# EAS Build
+.easignore
+build/
+
+# Flipper
+*.flipper
